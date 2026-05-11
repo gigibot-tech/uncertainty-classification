@@ -17,12 +17,14 @@
    └─ Epistemic: under-supported classes (few training samples)
 
 3. EXTRACT FEATURES (DINOv2)
-   ├─ Use frozen pretrained model
-   └─ Cache features for speed
+   ├─ Use frozen pretrained model (no backprop)
+   ├─ Cache features for speed
+   └─ WHY? Avoid training CNN from scratch (slow, needs lots of data)
 
 4. TRAIN MLP CLASSIFIER
    ├─ Small MLP on top of features
-   └─ MC-Dropout for uncertainty
+   ├─ MC-Dropout for uncertainty
+   └─ WHY? Fast to train, good enough for feature-level classification
 
 5. COMPUTE PREDICTIVE UNCERTAINTY
    ├─ MC-Dropout: entropy, mutual_info
@@ -58,6 +60,47 @@
 5. **MC-Dropout**: Standard predictive uncertainty baseline
 6. **DualXDA**: Attribution signals provide interpretable explanations
 7. **AUROC**: Measures how well signals detect each uncertainty type
+
+### Why DINOv2 + MLP Architecture?
+
+**Problem:** Training a CNN from scratch on CIFAR-10 is:
+- Slow (hours of GPU time)
+- Data-hungry (needs augmentation, regularization)
+- Overkill for uncertainty experiments
+
+**Solution:** Two-stage architecture
+```
+Images → [DINOv2 frozen] → Features → [MLP trainable] → Predictions
+         ^^^^^^^^^^^^^^^^              ^^^^^^^^^^^^^^^^
+         Pretrained (free)             Fast to train (minutes)
+```
+
+**Benefits:**
+1. **Speed**: Extract features once, cache them, train MLP in minutes
+2. **Quality**: DINOv2 features are better than training from scratch
+3. **Focus**: Experiment with uncertainty methods, not CNN training
+4. **Reproducibility**: Frozen features = consistent experiments
+
+**FeatureDataset Purpose:**
+```python
+# Instead of loading images every epoch:
+for epoch in range(100):
+    for images, labels in dataloader:  # Slow: load + transform images
+        features = dinov2(images)       # Slow: forward pass through CNN
+        logits = mlp(features)          # Fast: small MLP
+
+# We do this:
+features = dinov2(all_images)           # Once: extract all features
+cache_features(features)                # Save to disk
+for epoch in range(100):
+    for features, labels in dataloader: # Fast: load cached features
+        logits = mlp(features)          # Fast: small MLP
+```
+
+**Why MLP (not SVM or Linear)?**
+- Need MC-Dropout for predictive uncertainty
+- Need differentiable model for DualXDA attributions
+- MLP with dropout is simplest model that satisfies both
 
 ### Configuration (YAML)
 
@@ -98,3 +141,50 @@ Same pipeline but with:
 - Graceful degradation if dependencies missing
 
 Use v2 for production, v1 for quick experiments.
+
+---
+
+## Object-Oriented Refactoring Considerations
+
+The current scripts are **procedural** (step-by-step functions). This works well for research experiments where you need to:
+- See exactly what happens at each step
+- Easily modify/skip steps during development
+- Debug intermediate outputs
+
+**Potential OO Design:**
+
+```python
+class UncertaintyExperiment:
+    """Encapsulates entire experiment pipeline."""
+    
+    def __init__(self, config: dict):
+        self.config = config
+        self.data_manager = DataManager(config)
+        self.feature_extractor = FeatureExtractor(config)
+        self.model_trainer = ModelTrainer(config)
+        self.signal_computer = SignalComputer(config)
+        self.evaluator = Evaluator(config)
+    
+    def run(self) -> ExperimentResults:
+        """Run full pipeline."""
+        data = self.data_manager.load_and_split()
+        features = self.feature_extractor.extract(data)
+        model = self.model_trainer.train(features)
+        signals = self.signal_computer.compute(model, features)
+        results = self.evaluator.evaluate(signals, data.labels)
+        return results
+
+# Usage
+experiment = UncertaintyExperiment(config)
+results = experiment.run()
+```
+
+**Trade-offs:**
+- ✅ Cleaner for production pipelines
+- ✅ Easier to swap components (e.g., different feature extractors)
+- ✅ Better for unit testing
+- ❌ Harder to debug intermediate steps
+- ❌ More boilerplate for research experiments
+- ❌ Less flexible for ad-hoc modifications
+
+**Recommendation:** Keep v1 procedural for research, use OO for v2 production pipeline (which already uses Lightning's OO design).
