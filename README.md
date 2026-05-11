@@ -44,12 +44,41 @@ YAML   CIFAR10N  DINOv2   MLP+MC   SVM+Attr  AUROC+F1   CSV
 
 ### `uq_classification/` Package
 
-**Core Modules:**
-- `models.py` - MLP classifier with MC-Dropout for predictive uncertainty
-- `data_loader.py` - Loads CIFAR10N, extracts DINOv2 features, creates train/eval splits
-- `attribution_signals.py` - DualXDA signal computation ⭐
-- `evaluation.py` - AUROC, F1, result formatting
-- `utils.py` - Seed, device, transforms
+**Module Dependencies:**
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                   run_fast_*.py (main)                      │
+└────────────┬────────────────────────────────────────────────┘
+             │
+             ├──> utils.py (seed, device, transforms)
+             │
+             ├──> data_loader.py
+             │    ├─> Loads CIFAR10N dataset
+             │    ├─> Extracts DINOv2 features (cached)
+             │    └─> Creates splits: train/eval/test
+             │
+             ├──> models.py
+             │    └─> FeatureDropoutMLP (MC-Dropout for predictive uncertainty)
+             │
+             ├──> attribution_signals.py ⭐
+             │    ├─> DualXDATracer (from src/)
+             │    └─> Computes: mass, coherence, dominance, etc.
+             │
+             └──> evaluation.py
+                  └─> AUROC, F1, confusion matrix
+```
+
+**Data Attributes Used:**
+
+| Attribute | Source | Purpose |
+|-----------|--------|---------|
+| `images` | CIFAR10N | Raw 32x32 RGB images |
+| `clean_labels` | CIFAR10N | Ground truth labels (0-9) |
+| `noisy_labels` | CIFAR10N | Corrupted labels for aleatoric samples |
+| `features` | DINOv2 | 768-dim embeddings (cached) |
+| `is_clean` | Derived | True if clean_label == noisy_label |
+| `uncertainty_type` | Derived | "clean" / "aleatoric" / "epistemic" |
 
 **Professional Stack (v2 only):**
 - `lightning_module.py` - PyTorch Lightning wrapper
