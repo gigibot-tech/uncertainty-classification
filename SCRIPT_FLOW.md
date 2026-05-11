@@ -188,3 +188,146 @@ results = experiment.run()
 - ❌ Less flexible for ad-hoc modifications
 
 **Recommendation:** Keep v1 procedural for research, use OO for v2 production pipeline (which already uses Lightning's OO design).
+---
+
+## Key Function Reference
+
+### `sample_indices_for_fast_pilot()`
+
+**Purpose:** Creates uncertainty groups by manipulating training set composition
+
+**How it works:**
+```python
+# Uses CIFAR-10N dataset columns:
+dataset.clean_labels  # Ground truth (0-9)
+dataset.noisy_labels  # Corrupted labels (human annotation errors)
+
+# Creates 3 groups:
+1. CLEAN: 
+   - From well-supported classes (e.g., 0,1,2,4,6,7,8,9)
+   - Where clean_label == noisy_label
+   - Many training samples (e.g., 500 per class)
+
+2. ALEATORIC:
+   - From well-supported classes
+   - Where clean_label != noisy_label (noisy annotation)
+   - Simulates label noise / annotation errors
+
+3. EPISTEMIC:
+   - From under-supported classes (e.g., 3,5)
+   - Where clean_label == noisy_label (correct label)
+   - Few training samples (e.g., 10 per class)
+   - Simulates out-of-distribution / rare classes
+```
+
+**Key insight:** We don't compute aleatoric/epistemic mathematically. We **create** them by:
+- Aleatoric: Using samples with noisy labels (dataset provides this)
+- Epistemic: Artificially limiting training data for some classes
+
+### `maybe_load_or_compute_feature_cache()`
+
+**Purpose:** Extract DINOv2 features once, cache them, reuse them
+
+**How it works:**
+```python
+# Input: Raw images (32x32 RGB)
+# Output: Features (768-dim vectors)
+
+if cache_exists:
+    features = load_from_disk()  # Fast
+else:
+    features = dinov2_model(images)  # Slow (once)
+    save_to_disk(features)
+```
+
+**Why:** Avoid recomputing CNN forward pass every epoch
+
+### `train_feature_model()`
+
+**Purpose:** Train MLP classifier on cached features
+
+**How it works:**
+```python
+# Input: Features (768-dim), Labels (0-9)
+# Output: Trained MLP with MC-Dropout
+
+model = MLP(input_dim=768, hidden_dim=256, output_dim=10, dropout=0.2)
+
+for epoch in range(12):
+    for batch in dataloader:
+        logits = model(features)
+        loss = cross_entropy(logits, labels)
+        loss.backward()
+        optimizer.step()
+```
+
+**Why MLP:** Need dropout for MC-Dropout uncertainty
+
+### `calculate_mc_dropout_uncertainty()`
+
+**Purpose:** Compute predictive uncertainty via Monte Carlo Dropout
+
+**How it works:**
+```python
+# Run model multiple times with dropout enabled
+predictions = []
+for _ in range(20):  # mc_passes
+    model.enable_dropout()  # Keep dropout on during inference
+    pred = model(features)
+    predictions.append(pred)
+
+# Compute uncertainty metrics
+mean_pred = mean(predictions)
+entropy = -sum(p * log(p))  # Predictive entropy
+mutual_info = entropy - mean(entropy_per_pass)  # Epistemic uncertainty
+```
+
+**Output:** Baseline uncertainty (doesn't distinguish aleatoric vs epistemic well)
+
+### `compute_attribution_structure_signals()`
+
+**Purpose:** Compute interpretable attribution signals via DualXDA
+
+**How it works:**
+```python
+# For each eval sample:
+1. Get DualXDA attributions (supporter weights α_i)
+2. Compute signals:
+   
+   mass = Σ|α_i|  # Total attribution magnitude
+   coherence = Σα_i / Σ|α_i|  # Direction agreement
+   dominance = max(|α_i|) / Σ|α_i|  # Concentration
+   
+   # Check supporter labels
+   label_disagreement = entropy(supporter_labels)
+   noisy_support_ratio = fraction_with_noisy_labels
+   cross_class_support = fraction_from_wrong_class
+```
+
+**Key insight:** These signals use **training set properties** (supporter labels, class distribution) to explain **why** a sample is uncertain.
+
+### `binary_auroc()`
+
+**Purpose:** Measure how well a signal detects a specific uncertainty type
+
+**How it works:**
+```python
+# For each signal (e.g., inverse_coherence):
+# Treat one group as positive, others as negative
+
+# Example: Detecting aleatoric
+positive = (group_label == ALEATORIC)  # True for aleatoric samples
+negative = (group_label != ALEATORIC)  # True for clean + epistemic
+
+# Higher signal value should correlate with positive class
+auroc = roc_auc_score(positive, signal_values)
+
+# AUROC = 0.72 means:
+# 72% chance signal ranks random aleatoric sample 
+# higher than random non-aleatoric sample
+```
+
+**Interpretation:**
+- AUROC = 0.5: Random (no signal)
+- AUROC = 0.7: Good detector
+- AUROC = 0.9: Excellent detector
