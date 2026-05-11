@@ -15,7 +15,10 @@ python run_fast_uncertainty_classification.py --config configs/fast_uq_classific
 - **Aleatoric**: Noisy labels (data uncertainty)
 - **Epistemic**: Under-supported classes (model uncertainty)
 
-**Key Finding**: `inverse_mass` achieves **AUROC=0.95** for epistemic detection, outperforming standard uncertainty metrics by 55%.
+**Key Findings**:
+- `inverse_coherence` achieves **AUROC=0.72** for aleatoric (noisy label) detection
+- `dominance` achieves **AUROC=0.70** for epistemic (under-supported) detection
+- Attribution signals provide **interpretable, sample-level explanations** beyond logit-based confidence
 
 ## Architecture
 
@@ -62,13 +65,19 @@ YAML   CIFAR10N  DINOv2   MLP+MC   SVM+Attr  AUROC+F1   CSV
 compute_attribution_structure_signals():
   For each sample:
     1. Get DualXDA attributions (supporter weights α_i for each training sample)
-    2. Compute signals:
-       - mass = Σ|α_i|                      # Total attribution magnitude ≈ |logit|
-       - coherence = Σα_i / Σ|α_i|          # Direction agreement: +1=all agree, -1=all disagree, 0=mixed
-       - dominance = max(|α_i|) / mass      # Is one supporter dominant? (concentration)
-       - label_disagreement = H(y_i)        # Do supporters have different labels? (aleatoric)
-       - attribution_concentration = Gini   # Are attributions spread or concentrated? (epistemic)
-       - cross_class_support = fraction     # Do supporters come from wrong classes? (spurious)
+    2. Compute interpretable signals:
+       
+       ALEATORIC INDICATORS (noisy labels):
+       - coherence = Σα_i / Σ|α_i|          # Direction agreement: low=conflicting supporters
+       - label_disagreement = H(y_i)        # Entropy of supporter labels
+       - cross_class_support = fraction     # Supporters from wrong classes
+       
+       EPISTEMIC INDICATORS (under-supported):
+       - dominance = max(|α_i|) / Σ|α_i|    # One supporter dominates? (few supporters)
+       - attribution_concentration = Gini   # Attributions concentrated vs spread
+       
+       BASELINE (logit-equivalent):
+       - mass = Σ|α_i| ≈ |logit|            # Total confidence (for comparison)
 ```
 
 **Key Parameters:**
@@ -79,43 +88,57 @@ compute_attribution_structure_signals():
 
 ## Mathematical Foundation
 
-**Representer Theorem connects attributions to logits:**
-
-```
-Linear classifier: f(x) = Σᵢ αᵢ yᵢ ⟨xᵢ, x⟩ + b
-
-DualXDA mass = Σᵢ |αᵢ yᵢ ⟨xᵢ, x⟩| ≈ |f(x)| = |logit|
-```
-
-**Coherence measures direction agreement:**
+**Coherence detects conflicting supporters (aleatoric):**
 
 ```
 coherence = (Σᵢ αᵢ yᵢ ⟨xᵢ, x⟩) / (Σᵢ |αᵢ yᵢ ⟨xᵢ, x⟩|)
           = signed_sum / absolute_sum
           
-- coherence = +1: All supporters push same direction (confident)
-- coherence = -1: All supporters push opposite direction (confused)
-- coherence ≈ 0: Mixed support (uncertain)
+- coherence = +1: All supporters agree → Clean
+- coherence ≈ 0: Mixed/conflicting supporters → Noisy label (aleatoric)
+- coherence = -1: All supporters disagree → Mislabeled
 ```
 
-**Why this matters:**
-- High mass + high coherence → Clean sample
-- Low mass → Epistemic uncertainty (under-supported)
-- High mass + low coherence → Aleatoric uncertainty (noisy label)
+**Dominance detects few supporters (epistemic):**
+
+```
+dominance = max(|αᵢ|) / Σᵢ|αᵢ|
+
+- dominance ≈ 1: One supporter dominates → Under-supported (epistemic)
+- dominance ≈ 0: Many supporters contribute → Well-supported
+```
+
+**Mass is logit-equivalent (baseline):**
+
+```
+mass = Σᵢ |αᵢ yᵢ ⟨xᵢ, x⟩| ≈ |f(x)| = |logit|  (Representer Theorem)
+
+- High mass ≈ High confidence (but doesn't distinguish aleatoric vs epistemic)
+- Low mass ≈ Low confidence
+```
+
+**Why attribution signals matter:**
+- **Coherence** and **dominance** provide interpretable, sample-level explanations
+- They distinguish **why** a sample is uncertain (noisy label vs under-supported)
+- Mass alone (like logits) only tells you **how much** uncertainty, not **what kind**
 
 ## Results
 
+**Attribution signals distinguish uncertainty types:**
+
 ```
-Top Signals (AUROC):
-  inverse_mass:         epistemic=0.95 ⭐
-  inverse_coherence:    aleatoric=0.72
-  dominance:            epistemic=0.70
+Signal Performance (AUROC):
+  inverse_coherence:    aleatoric=0.72  ⭐ (detects noisy labels)
+  dominance:            epistemic=0.70  ⭐ (detects under-supported)
+  inverse_mass:         epistemic=0.95     (logit-equivalent baseline)
 
 3-Way Classification (Macro-F1):
   predictive_only:      0.43
-  attribution_only:     0.67 (+55%)
+  attribution_only:     0.67 (+55%)  ⭐ (interpretable explanations)
   combined:             0.69
 ```
+
+**Key insight**: While `mass` performs best (it's equivalent to logits), `coherence` and `dominance` provide **interpretable, sample-level explanations** of **why** samples are uncertain, not just **how much**.
 
 ## Dependencies
 
