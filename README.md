@@ -15,7 +15,7 @@ python run_fast_uncertainty_classification.py --config configs/fast_uq_classific
 - **Aleatoric**: Noisy labels (data uncertainty)
 - **Epistemic**: Under-supported classes (model uncertainty)
 
-**Key Finding**: `inverse_mass` (attribution-based) achieves **AUROC=0.95** for epistemic detection, outperforming standard uncertainty metrics by 55%.
+**Key Finding**: `inverse_mass` achieves **AUROC=0.95** for epistemic detection, outperforming standard uncertainty metrics by 55%.
 
 ## Architecture
 
@@ -42,8 +42,8 @@ YAML   CIFAR10N  DINOv2   MLP+MC   SVM+Attr  AUROC+F1   CSV
 ### `uq_classification/` Package
 
 **Core Modules:**
-- `models.py` - FeatureDataset, FeatureDropoutMLP
-- `data_loader.py` - Split sampling, feature extraction, caching
+- `models.py` - MLP classifier with MC-Dropout for predictive uncertainty
+- `data_loader.py` - Loads CIFAR10N, extracts DINOv2 features, creates train/eval splits
 - `attribution_signals.py` - DualXDA signal computation ⭐
 - `evaluation.py` - AUROC, F1, result formatting
 - `utils.py` - Seed, device, transforms
@@ -61,50 +61,47 @@ YAML   CIFAR10N  DINOv2   MLP+MC   SVM+Attr  AUROC+F1   CSV
 ```python
 compute_attribution_structure_signals():
   For each sample:
-    1. Get DualXDA attributions (supporter weights)
+    1. Get DualXDA attributions (supporter weights α_i for each training sample)
     2. Compute signals:
-       - mass = Σ|attribution|              # ≈ |logit| via Representer Theorem
-       - coherence = Σattr / Σ|attr|        # Agreement direction
-       - dominance = max(attr) / mass       # Concentration
-       - label_disagreement = H(labels)     # Aleatoric indicator
-       - attribution_concentration = Gini   # Epistemic indicator
-       - cross_class_support = fraction     # Spurious indicator
+       - mass = Σ|α_i|                      # Total attribution magnitude ≈ |logit|
+       - coherence = Σα_i / Σ|α_i|          # Direction agreement: +1=all agree, -1=all disagree, 0=mixed
+       - dominance = max(|α_i|) / mass      # Is one supporter dominant? (concentration)
+       - label_disagreement = H(y_i)        # Do supporters have different labels? (aleatoric)
+       - attribution_concentration = Gini   # Are attributions spread or concentrated? (epistemic)
+       - cross_class_support = fraction     # Do supporters come from wrong classes? (spurious)
 ```
 
-**In `run_fast_uncertainty_classification.py` (lines 437-469):**
-
-```python
-# Compute raw logits for comparison
-with torch.no_grad():
-    raw_logits = model(eval_features.to(device)).cpu()
-
-# Build signal table
-signal_table = {
-    # Attribution-based (DualXDA)
-    "inverse_mass": 1.0 / (attribution_signals["mass"] + 1e-8),
-    
-    # Logit-based (for comparison)
-    "inverse_logit_magnitude": 1.0 / (torch.abs(raw_logits).sum(dim=1) + 1e-8),
-    "inverse_max_logit": 1.0 / (torch.abs(raw_logits.max(dim=1).values) + 1e-8),
-    
-    # Other signals...
-}
-```
+**Key Parameters:**
+- `--under_train_per_class`: Samples per class for epistemic uncertainty (default: 10)
+- `--regular_train_per_class`: Samples per class for clean data (default: 500)
+- `--noise_type`: Label noise type for aleatoric uncertainty (default: "worst")
+- `--dinov2_model`: Feature extractor (default: "dinov2_vitb14")
 
 ## Mathematical Foundation
 
-**Representer Theorem for Linear Classifiers:**
+**Representer Theorem connects attributions to logits:**
 
 ```
-f(x) = Σᵢ αᵢ yᵢ ⟨xᵢ, x⟩ + b
+Linear classifier: f(x) = Σᵢ αᵢ yᵢ ⟨xᵢ, x⟩ + b
 
 DualXDA mass = Σᵢ |αᵢ yᵢ ⟨xᵢ, x⟩| ≈ |f(x)| = |logit|
-
-Therefore:
-- inverse_mass ≈ 1/|logit|
-- High mass → High confidence
-- Low mass → Epistemic uncertainty
 ```
+
+**Coherence measures direction agreement:**
+
+```
+coherence = (Σᵢ αᵢ yᵢ ⟨xᵢ, x⟩) / (Σᵢ |αᵢ yᵢ ⟨xᵢ, x⟩|)
+          = signed_sum / absolute_sum
+          
+- coherence = +1: All supporters push same direction (confident)
+- coherence = -1: All supporters push opposite direction (confused)
+- coherence ≈ 0: Mixed support (uncertain)
+```
+
+**Why this matters:**
+- High mass + high coherence → Clean sample
+- Low mass → Epistemic uncertainty (under-supported)
+- High mass + low coherence → Aleatoric uncertainty (noisy label)
 
 ## Results
 
