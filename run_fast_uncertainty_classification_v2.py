@@ -55,20 +55,20 @@ from uq_classification import (
     train_signal_classifier,
 )
 
-# Check optional dependencies
-from uq_classification.lightning_module import (
+# Check optional dependencies (v2-only modules)
+from uq_classification.v2.lightning_module import (
     check_lightning_available,
     print_lightning_instructions,
     UQClassificationModule,
 )
-from uq_classification.data_module import UQDataModule
-from uq_classification.tracking import (
+from uq_classification.v2.data_module import UQDataModule
+from uq_classification.v2.tracking import (
     create_logger,
     print_tracking_status,
     print_mlflow_instructions,
     SimpleMetricLogger,
 )
-from uq_classification.experiment_manager import (
+from uq_classification.v2.experiment_manager import (
     check_py_experimenter_available,
     print_py_experimenter_instructions,
     ExperimentManager,

@@ -44,7 +44,7 @@ YAML   CIFAR10N  DINOv2   MLP+MC   SVM+Attr  AUROC+F1   CSV
 
 ### `uq_classification/` Package
 
-**Module Dependencies:**
+**Core Modules (used by both v1 and v2):**
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -69,7 +69,17 @@ YAML   CIFAR10N  DINOv2   MLP+MC   SVM+Attr  AUROC+F1   CSV
                   └─> AUROC, F1, confusion matrix
 ```
 
-**Data Attributes Used:**
+**v2/ Subfolder (professional stack, v2 only):**
+
+```
+uq_classification/v2/
+├── lightning_module.py    # PyTorch Lightning wrapper (auto-GPU, checkpointing)
+├── data_module.py         # Lightning data loading
+├── tracking.py            # MLflow/TensorBoard/CSV logging
+└── experiment_manager.py  # py-experimenter integration (hyperparameter sweeps)
+```
+
+**Data Attributes:**
 
 | Attribute | Source | Purpose |
 |-----------|--------|---------|
@@ -79,12 +89,6 @@ YAML   CIFAR10N  DINOv2   MLP+MC   SVM+Attr  AUROC+F1   CSV
 | `features` | DINOv2 | 768-dim embeddings (cached) |
 | `is_clean` | Derived | True if clean_label == noisy_label |
 | `uncertainty_type` | Derived | "clean" / "aleatoric" / "epistemic" |
-
-**Professional Stack (v2 only):**
-- `lightning_module.py` - PyTorch Lightning wrapper
-- `data_module.py` - Lightning data loading
-- `tracking.py` - MLflow/TensorBoard/CSV logging
-- `experiment_manager.py` - py-experimenter integration
 
 ## Attribution Signals Logic
 
