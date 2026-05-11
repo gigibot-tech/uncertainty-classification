@@ -1,0 +1,136 @@
+# Fast Uncertainty Classification Configuration
+# ============================================
+# This config file contains all parameters for the fast uncertainty classification experiment.
+# The experiment distinguishes clean, aleatoric-like, and epistemic-like samples using
+# CIFAR-10N and DualXDA attribution analysis.
+
+# Data Parameters
+# ---------------
+# Controls how the dataset is loaded and split into groups
+data:
+  # Type of noise labels to use from CIFAR-10N
+  # Options: "aggre_label", "worse_label", "random_label1", "random_label2", "random_label3"
+  noise_type: "aggre_label"
+  
+  # Classes to intentionally under-support (comma-separated, e.g., "3,5")
+  # These classes will have fewer training samples to create epistemic uncertainty
+  under_supported_classes: "3,5"
+  
+  # Number of training samples per under-supported class
+  # Lower values create stronger epistemic uncertainty
+  # Quick experiment: 50, Thorough: 100-200
+  under_train_per_class: 50
+  
+  # Number of training samples per regular (well-supported) class
+  # Quick experiment: 300, Thorough: 500-1000
+  regular_train_per_class: 300
+  
+  # Number of evaluation samples per group (clean, aleatoric, epistemic)
+  # Quick experiment: 600, Thorough: 1000-2000
+  eval_per_group: 600
+
+# Model Parameters
+# ----------------
+# Controls the feature extractor and classifier architecture
+model:
+  # DINOv2 model size for feature extraction
+  # Options: "small" (384 dim), "base" (768 dim), "large" (1024 dim), "giant" (1536 dim)
+  # Larger models are more accurate but slower
+  dinov2_model: "small"
+  
+  # Hidden dimension of the MLP classifier on top of frozen features
+  # Quick experiment: 256, Thorough: 512
+  hidden_dim: 256
+  
+  # Dropout rate for MC Dropout uncertainty estimation
+  # Higher values increase uncertainty estimates
+  # Recommended: 0.1-0.3
+  dropout: 0.2
+
+# Training Parameters
+# -------------------
+# Controls the training process of the feature-space classifier
+training:
+  # Number of training epochs
+  # Quick experiment: 12, Thorough: 20-30
+  epochs: 12
+  
+  # Learning rate for Adam optimizer
+  # Recommended: 1e-3 to 1e-4
+  learning_rate: 0.001
+  
+  # Weight decay (L2 regularization)
+  # Recommended: 1e-4 to 1e-5
+  weight_decay: 0.0001
+  
+  # Batch size for training the classifier
+  # Larger values are faster but require more memory
+  # Quick experiment: 256, Thorough: 128 (more stable)
+  train_batch_size: 256
+  
+  # Batch size for feature extraction with DINOv2
+  # Adjust based on GPU memory
+  feature_batch_size: 64
+
+# Evaluation Parameters
+# ---------------------
+# Controls uncertainty quantification and attribution analysis
+evaluation:
+  # Number of Monte Carlo forward passes for uncertainty estimation
+  # More passes give more stable estimates but are slower
+  # Quick experiment: 20, Thorough: 50-100
+  mc_passes: 20
+  
+  # Number of top-k training samples to consider for attribution analysis
+  # Higher values capture more context but are slower
+  # Quick experiment: 10, Thorough: 20-50
+  top_k: 10
+
+# Path Configuration
+# ------------------
+# Paths are relative to the project root unless absolute
+paths:
+  # Path to CIFAR-10N dataset root
+  cifar10n_root: "./data/cifar10n"
+  
+  # Directory for caching extracted features (to avoid recomputation)
+  feature_cache_dir: "./cache/fast_uncertainty_classification/features"
+  
+  # Base directory for experiment results
+  results_base_dir: "./results"
+
+# Preset Configurations
+# ----------------------
+# Uncomment one of these sections to override the above settings
+
+# # QUICK PRESET - Fast iteration for development (~5-10 minutes)
+# data:
+#   under_train_per_class: 30
+#   regular_train_per_class: 200
+#   eval_per_group: 400
+# model:
+#   dinov2_model: "small"
+#   hidden_dim: 128
+# training:
+#   epochs: 8
+#   train_batch_size: 256
+# evaluation:
+#   mc_passes: 10
+#   top_k: 5
+
+# # THOROUGH PRESET - High-quality results (~30-60 minutes)
+# data:
+#   under_train_per_class: 100
+#   regular_train_per_class: 500
+#   eval_per_group: 1000
+# model:
+#   dinov2_model: "base"
+#   hidden_dim: 512
+# training:
+#   epochs: 25
+#   train_batch_size: 128
+# evaluation:
+#   mc_passes: 50
+#   top_k: 20
+
+# Made with Bob

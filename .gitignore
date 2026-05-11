@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.venv/
+venv/
+
+# Data (large files)
+data/
+*.pt
+*.pth
+*.ckpt
+
+# Results and cache
+results/
+cache/
+*.csv
+!**/example.csv
+
+# Logs
+*.log
+mlruns/
+wandb/
+lightning_logs/
+
+# IDE
+.vscode/
+.DS_Store
+
+# Backup files
+*.bak
+*.bak2
+*.bak3
+*.old
+*copy.py
+
+# Made with Bob
+__pycache__/
