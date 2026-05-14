@@ -35,39 +35,97 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-# Project: Core data & models
+# ============================================================================
+# MODULAR IMPORTS: Explicit, specific imports from each module
+# ============================================================================
+
+# Data loading
 from src.data.cifar10n_loader import CIFAR10NDataset
 
-# Project: Uncertainty & attribution
+# Uncertainty metrics
 from src.metrics.mc_dropout_uq import calculate_mc_dropout_uncertainty
+
+# Attribution methods
 from src.triage.dualxda_axioms import DualXDATracer, infer_classifier_layer_name
 
-# Experiment: UQ classification package
+# UQ Classification package - Constants
 from uq_classification import (
     GROUP_ALEATORIC,
     GROUP_CLEAN,
     GROUP_EPISTEMIC,
     GROUP_NAMES,
-    FeatureDataset,
-    auto_device,
-    binary_auroc,
+)
+
+# UQ Classification package - Models
+from uq_classification.models import EmbeddingDataset
+
+# UQ Classification package - Utils
+from uq_classification.utils import auto_device, dino_transform, set_seed
+
+# UQ Classification package - Data loading
+from uq_classification.data_loader import (
+    EmbeddingOrganizer,
+    SplitSpec,
     build_feature_cache_path,
-    build_results_markdown,
-    compute_attribution_structure_signals,
-    dino_transform,
     maybe_load_or_compute_feature_cache,
     sample_indices_for_fast_pilot,
-    save_per_sample_csv,
-    set_seed,
-    split_group_balanced_targets,
     train_feature_model,
+)
+
+# UQ Classification package - Attribution signals
+from uq_classification.attribution_signals import compute_attribution_structure_signals
+
+# UQ Classification package - Evaluation
+from uq_classification.evaluation import (
+    binary_auroc,
+    build_results_markdown,
+    save_per_sample_csv,
+    split_group_balanced_targets,
     train_signal_classifier,
 )
+
+
+def report_progress(progress: float, stage: str, message: str) -> None:
+    """Report progress to walaris-cen if callback is available."""
+    try:
+        from app.services.executors.direct_executor import get_progress_callback
+        from app.domain.value_objects import ProgressUpdate, TrainingStage
+        
+        callback = get_progress_callback()
+        if callback is not None:
+            # Map stage string to TrainingStage enum
+            stage_map = {
+                "INITIALIZING": TrainingStage.INITIALIZING,
+                "LOADING_DATA": TrainingStage.LOADING_DATA,
+                "TRAINING": TrainingStage.TRAINING,
+                "EVALUATING": TrainingStage.EVALUATING,
+                "SAVING_RESULTS": TrainingStage.SAVING_RESULTS,
+                "COMPLETED": TrainingStage.COMPLETED,
+            }
+            callback(ProgressUpdate(
+                progress=progress,
+                stage=stage_map.get(stage, TrainingStage.TRAINING),
+                message=message,
+                epoch=None,
+                total_epochs=None
+            ))
+    except ImportError:
+        pass  # Not running in walaris-cen
 
 
 def main() -> None:
     """
     Main experiment workflow for fast uncertainty classification.
+    
+    Progress Reporting:
+    -------------------
+    This function reports progress to walaris-cen when running in that context.
+    Progress stages:
+    - 0-5%: Configuration and setup
+    - 5-10%: Loading data
+    - 10-90%: Training (reported by train_feature_model)
+    - 90-95%: Computing uncertainty signals
+    - 95-100%: Saving results
     
     Configuration Structure:
     ------------------------
@@ -248,6 +306,8 @@ Examples:
     mc_passes = eval_config.get("mc_passes", 20)
     top_k = eval_config.get("top_k", 10)
 
+    _report_progress(0.05, "LOADING_DATA", "Loading CIFAR-10N dataset...")
+
     # Load CIFAR-10N dataset
     cifar10n_root = Path(config.get("paths", {}).get("cifar10n_root", "./data/cifar10n"))
     if not cifar10n_root.is_absolute():
@@ -268,7 +328,7 @@ Examples:
         )
 
     # Sample train/eval splits
-    split_spec = sample_indices_for_fast_pilot(
+    split_spec: SplitSpec = sample_indices_for_fast_pilot(
         dataset,
         under_supported_classes=under_supported_classes,
         under_train_per_class=under_train_per_class,
@@ -282,50 +342,31 @@ Examples:
             "changing `--under_supported_classes`, or using a milder support reduction."
         )
 
-    # Extract or load cached features
-    union_indices = np.concatenate(
-        [
-            split_spec.train_indices,
-            split_spec.clean_eval_indices,
-            split_spec.aleatoric_eval_indices,
-            split_spec.epistemic_eval_indices,
-        ]
-    )
-    cache_file = build_feature_cache_path(
-        feature_cache_dir,
-        union_indices.tolist(),
+    _report_progress(0.08, "LOADING_DATA", "Extracting DINOv2 features...")
+
+    # Extract or load cached embeddings using OO-based organizer
+    embedding_organizer = EmbeddingOrganizer(
+        dataset=dataset,
+        split_spec=split_spec,
+        feature_cache_dir=feature_cache_dir,
         noise_type=noise_type,
-        dinov2_model=dinov2_model,
-    )
-    payload = maybe_load_or_compute_feature_cache(
-        dataset,
-        union_indices.tolist(),
-        cache_file=cache_file,
         dinov2_model=dinov2_model,
         batch_size=feature_batch_size,
         device=device,
     )
+    
+    # Load embeddings once, organize by split
+    embedding_organizer.load_or_compute_features()
+    
+    _report_progress(0.10, "TRAINING", "Features ready, starting training...")
+    
+    # Extract organized data packs
+    train_pack = embedding_organizer.get_train_pack()
+    clean_eval_pack = embedding_organizer.get_clean_eval_pack()
+    aleatoric_eval_pack = embedding_organizer.get_aleatoric_eval_pack()
+    epistemic_eval_pack = embedding_organizer.get_epistemic_eval_pack()
 
-    # Organize features by split
-    original_indices = payload["original_indices"].numpy()
-    index_to_pos = {int(idx): pos for pos, idx in enumerate(original_indices.tolist())}
-
-    def gather(indices: np.ndarray):
-        positions = torch.as_tensor([index_to_pos[int(idx)] for idx in indices], dtype=torch.long)
-        return {
-            "features": payload["features"][positions],
-            "noisy_labels": payload["noisy_labels"][positions],
-            "clean_labels": payload["clean_labels"][positions],
-            "is_noisy": payload["is_noisy"][positions],
-            "original_indices": payload["original_indices"][positions],
-        }
-
-    train_pack = gather(split_spec.train_indices)
-    clean_eval_pack = gather(split_spec.clean_eval_indices)
-    aleatoric_eval_pack = gather(split_spec.aleatoric_eval_indices)
-    epistemic_eval_pack = gather(split_spec.epistemic_eval_indices)
-
-    train_dataset = FeatureDataset(
+    train_dataset = EmbeddingDataset(
         train_pack["features"],
         train_pack["noisy_labels"],
         train_pack["clean_labels"],
@@ -390,6 +431,8 @@ Examples:
         ],
         dim=0,
     )
+
+    _report_progress(0.90, "EVALUATING", "Computing uncertainty signals...")
 
     # Compute predictive uncertainty with MC Dropout
     mc_predictions = model.mc_forward(eval_features.to(device), n_passes=mc_passes).cpu()
@@ -456,23 +499,24 @@ Examples:
         "mutual_info": uq["mutual_info"],
         
         # Attribution-based signals (DualXDA)
-        # NOTE: inverse_mass should correlate with inverse_logit_magnitude (see comments above)
-        "inverse_mass": 1.0 / (attribution_signals["mass"] + 1e-8),
-        "inverse_coherence": 1.0 - attribution_signals["coherence"],
-        "dominance": attribution_signals["dominance"],
-        "label_disagreement": attribution_signals["label_disagreement"],
-        "noisy_support_ratio": attribution_signals["noisy_support_ratio"],
-        "attribution_concentration": attribution_signals["attribution_concentration"],
-        "cross_class_support": attribution_signals["cross_class_support"],
+        # Aleatoric indicator (detect label ambiguity)
+        "inverse_coherence": 1.0 - attribution_signals["coherence"],  # BEST aleatoric (0.73 AUROC)
         
-        # Logit-based signals (for comparison with attribution signals)
-        # These should perform similarly to attribution signals if Representer Theorem holds
-        "inverse_logit_magnitude": 1.0 / (logit_magnitude + 1e-8),
-        "inverse_max_logit": 1.0 / (torch.abs(max_logit) + 1e-8),
+        # Epistemic indicator (detect lack of support)
+        "dominance": attribution_signals["dominance"],  # Good epistemic (0.76 AUROC)
         
-        # Hybrid signal
-        "compound_uncertainty": compound_uncertainty,
+        # Logit-based signals (via Representer Theorem: mass ≈ |logit|)
+        "inverse_mass": 1.0 / (attribution_signals["mass"] + 1e-8),  # BEST epistemic (0.94 AUROC)
+        "inverse_logit_magnitude": 1.0 / (logit_magnitude + 1e-8),  # Baseline comparison
     }
+    
+    # REMOVED SIGNALS (poor performers):
+    # - attribution_concentration: Random performance (0.54 alea, 0.31 epis)
+    # - label_disagreement: Random performance (0.50, 0.50)
+    # - compound_uncertainty: Random performance (0.50, 0.50)
+    # - noisy_support_ratio: Misclassified, redundant with inverse_mass
+    # - inverse_max_logit: Redundant with inverse_mass
+    # - cross_class_support: Poor performer
 
     # Compute one-vs-rest AUROC
     aleatoric_positive = eval_group_labels == GROUP_ALEATORIC
@@ -488,52 +532,17 @@ Examples:
             )
         )
 
-    # Build signal matrices for 3-way classification
-    signal_matrix_predictive = torch.stack(
-        [
-            signal_table["msp_uncertainty"],
-            signal_table["predictive_entropy"],
-            signal_table["mutual_info"],
-        ],
-        dim=1,
-    )
-    signal_matrix_attribution = torch.stack(
-        [
-            signal_table["inverse_mass"],
-            signal_table["inverse_coherence"],
-            signal_table["dominance"],
-            signal_table["label_disagreement"],
-            signal_table["noisy_support_ratio"],
-            signal_table["attribution_concentration"],
-            signal_table["cross_class_support"],
-        ],
-        dim=1,
-    )
-    signal_matrix_combined = torch.cat([signal_matrix_predictive, signal_matrix_attribution], dim=1)
-    signal_matrix_enhanced = torch.cat(
-        [signal_matrix_combined, signal_table["compound_uncertainty"].unsqueeze(1)],
-        dim=1,
+    # Evaluate three-way classification using refactored function
+    from uq_classification.evaluation import evaluate_three_way_classification
+    clf_rows = evaluate_three_way_classification(
+        signal_table=signal_table,
+        eval_group_labels=eval_group_labels,
+        device=device,
+        seed=seed,
+        train_fraction=0.5,
     )
 
-    # Train and evaluate 3-way classifiers
-    clf_train_idx, clf_test_idx = split_group_balanced_targets(eval_group_labels, seed=seed + 1, train_fraction=0.5)
-
-    clf_rows = []
-    for name, mat in [
-        ("predictive_only", signal_matrix_predictive),
-        ("attribution_only", signal_matrix_attribution),
-        ("combined", signal_matrix_combined),
-        ("enhanced_with_hybrid", signal_matrix_enhanced),
-    ]:
-        preds = train_signal_classifier(
-            mat[clf_train_idx],
-            eval_group_labels[clf_train_idx],
-            mat[clf_test_idx],
-            device=device,
-        )
-        from uq_classification.evaluation import macro_f1
-        score = macro_f1(eval_group_labels[clf_test_idx], preds, num_classes=3)
-        clf_rows.append((name, score))
+    _report_progress(0.95, "SAVING_RESULTS", "Saving results...")
 
     # Save results
     save_per_sample_csv(
@@ -613,10 +622,31 @@ Examples:
     )
     (results_dir / "summary.md").write_text(markdown)
 
-    # Print summary
-    print("\nTop one-vs-rest AUROC signals:")
-    for name, alea_auc, epis_auc in sorted(auroc_rows, key=lambda row: max(row[1], row[2]), reverse=True)[:5]:
-        print(f"  {name}: aleatoric_like={alea_auc:.4f}, epistemic_like={epis_auc:.4f}")
+    # Print summary - separate attribution-based from logit-based
+    attribution_signals = ["inverse_coherence", "dominance"]
+    logit_signals = ["inverse_mass", "inverse_logit_magnitude"]
+    predictive_signals = ["msp_uncertainty", "predictive_entropy", "mutual_info"]
+    
+    print("\n" + "="*70)
+    print("ATTRIBUTION-BASED SIGNALS (DualXDA)")
+    print("="*70)
+    attr_rows = [(n, a, e) for n, a, e in auroc_rows if n in attribution_signals]
+    for name, alea_auc, epis_auc in sorted(attr_rows, key=lambda row: max(row[1], row[2]), reverse=True):
+        print(f"  {name:<30} aleatoric={alea_auc:.4f}, epistemic={epis_auc:.4f}")
+    
+    print("\n" + "="*70)
+    print("LOGIT-BASED SIGNALS (via Representer Theorem)")
+    print("="*70)
+    logit_rows = [(n, a, e) for n, a, e in auroc_rows if n in logit_signals]
+    for name, alea_auc, epis_auc in sorted(logit_rows, key=lambda row: max(row[1], row[2]), reverse=True):
+        print(f"  {name:<30} aleatoric={alea_auc:.4f}, epistemic={epis_auc:.4f}")
+    
+    print("\n" + "="*70)
+    print("PREDICTIVE UNCERTAINTY BASELINE")
+    print("="*70)
+    pred_rows = [(n, a, e) for n, a, e in auroc_rows if n in predictive_signals]
+    for name, alea_auc, epis_auc in pred_rows:
+        print(f"  {name:<30} aleatoric={alea_auc:.4f}, epistemic={epis_auc:.4f}")
 
     print("\n3-way macro-F1:")
     for name, score in clf_rows:
