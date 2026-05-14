@@ -263,10 +263,10 @@ def train_feature_model(
     weight_decay: float,
 ):
     """
-    Train a feature-space classifier with dropout.
+    Train an embedding-space classifier with dropout.
     
     Args:
-        train_dataset: FeatureDataset with pre-extracted features
+        train_dataset: EmbeddingDataset with pre-extracted DINOv2 embeddings
         device: Device to train on
         num_classes: Number of output classes
         hidden_dim: Hidden layer dimension
@@ -277,13 +277,13 @@ def train_feature_model(
         weight_decay: Weight decay for regularization
         
     Returns:
-        Trained FeatureDropoutMLP model
+        Trained EmbeddingDropoutMLP model
     """
-    from .models import FeatureDropoutMLP
+    from .models import EmbeddingDropoutMLP
     import torch.nn as nn
     from torch.utils.data import DataLoader
     
-    model = FeatureDropoutMLP(
+    model = EmbeddingDropoutMLP(
         input_dim=int(train_dataset.features.shape[1]),
         num_classes=num_classes,
         hidden_dim=hidden_dim,
@@ -293,6 +293,15 @@ def train_feature_model(
     loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0)
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
     criterion = nn.CrossEntropyLoss()
+
+    # Try to get progress callback from executor (if running in walaris-cen)
+    progress_callback = None
+    try:
+        from app.services.executors.direct_executor import get_progress_callback
+        from app.domain.value_objects import ProgressUpdate, TrainingStage
+        progress_callback = get_progress_callback()
+    except ImportError:
+        pass  # Not running in walaris-cen, no progress reporting
 
     model.train()
     for epoch in range(epochs):
@@ -306,9 +315,193 @@ def train_feature_model(
             loss.backward()
             optimizer.step()
             total_loss += float(loss.item())
+        
+        # Print progress
         if (epoch + 1) % max(1, epochs // 3) == 0 or epoch == epochs - 1:
             print(f"  Epoch {epoch + 1}/{epochs}, loss={total_loss / max(1, len(loader)):.4f}")
+        
+        # Report progress to walaris-cen if callback is available
+        if progress_callback is not None:
+            # Training is 10% to 90% of total progress (10% for init, 10% for results)
+            progress = 0.1 + (0.8 * (epoch + 1) / epochs)
+            progress_callback(ProgressUpdate(
+                progress=progress,
+                stage=TrainingStage.TRAINING,
+                message=f"Training epoch {epoch + 1}/{epochs}",
+                epoch=epoch + 1,
+                total_epochs=epochs
+            ))
 
     return model
+
+
+class EmbeddingOrganizer:
+    """
+    Organizes DINOv2 embedding extraction and split management for uncertainty classification.
+    
+    This class encapsulates the complex logic of:
+    1. Loading/computing embeddings (768-dim vectors) for all samples (train + eval)
+    2. Building an index mapping from dataset indices to embedding positions
+    3. Extracting embeddings for specific splits (train, clean_eval, aleatoric_eval, epistemic_eval)
+    
+    Why this class exists:
+    ----------------------
+    The original code had confusing nested logic with:
+    - union_indices concatenation
+    - index_to_pos dictionary mapping
+    - gather() closure function
+    - Multiple pack extractions
+    
+    This class makes the data flow explicit and testable.
+    
+    Example Usage:
+    --------------
+    ```python
+    organizer = EmbeddingOrganizer(
+        dataset=cifar10n_dataset,
+        split_spec=split_spec,
+        feature_cache_dir=Path("./cache"),
+        noise_type="worse_label",
+        dinov2_model="dinov2_vits14",
+        batch_size=256,
+        device=torch.device("cuda"),
+    )
+    
+    # Load embeddings once
+    organizer.load_or_compute_features()
+    
+    # Extract organized packs
+    train_pack = organizer.get_train_pack()
+    clean_eval_pack = organizer.get_clean_eval_pack()
+    ```
+    """
+    
+    def __init__(
+        self,
+        dataset: CIFAR10NDataset,
+        split_spec: SplitSpec,
+        feature_cache_dir: Path,
+        noise_type: str,
+        dinov2_model: str,
+        batch_size: int,
+        device: torch.device,
+    ):
+        """
+        Initialize the embedding organizer.
+        
+        Args:
+            dataset: CIFAR-10N dataset
+            split_spec: Train/eval split specification
+            feature_cache_dir: Directory for embedding caching
+            noise_type: CIFAR-10N noise type
+            dinov2_model: DINOv2 model size
+            batch_size: Batch size for embedding extraction
+            device: Device to run on
+        """
+        self.dataset = dataset
+        self.split_spec = split_spec
+        self.feature_cache_dir = feature_cache_dir
+        self.noise_type = noise_type
+        self.dinov2_model = dinov2_model
+        self.batch_size = batch_size
+        self.device = device
+        
+        # Will be populated by load_or_compute_features()
+        self._payload: Dict[str, torch.Tensor] | None = None
+        self._index_to_pos: Dict[int, int] | None = None
+    
+    def load_or_compute_features(self) -> None:
+        """
+        Load embeddings from cache or compute them.
+        
+        This method:
+        1. Concatenates all indices (train + all eval groups)
+        2. Builds cache path based on indices hash
+        3. Loads from cache or computes embeddings
+        4. Creates index-to-position mapping for fast lookup
+        """
+        # Step 1: Combine all indices we need features for
+        union_indices = np.concatenate([
+            self.split_spec.train_indices,
+            self.split_spec.clean_eval_indices,
+            self.split_spec.aleatoric_eval_indices,
+            self.split_spec.epistemic_eval_indices,
+        ])
+        
+        # Step 2: Build cache path
+        cache_file = build_feature_cache_path(
+            self.feature_cache_dir,
+            union_indices.tolist(),
+            noise_type=self.noise_type,
+            dinov2_model=self.dinov2_model,
+        )
+        
+        # Step 3: Load or compute features
+        self._payload = maybe_load_or_compute_feature_cache(
+            self.dataset,
+            union_indices.tolist(),
+            cache_file=cache_file,
+            dinov2_model=self.dinov2_model,
+            batch_size=self.batch_size,
+            device=self.device,
+        )
+        
+        # Step 4: Build index mapping for fast lookup
+        # Maps: dataset_index -> position_in_payload
+        original_indices = self._payload["original_indices"].numpy()
+        self._index_to_pos = {
+            int(idx): pos
+            for pos, idx in enumerate(original_indices.tolist())
+        }
+    
+    def _gather(self, indices: np.ndarray) -> Dict[str, torch.Tensor]:
+        """
+        Extract embeddings for specific indices from the loaded payload.
+        
+        Args:
+            indices: Dataset indices to extract
+            
+        Returns:
+            Dictionary with embeddings (768-dim), labels, and metadata for the indices
+            
+        Raises:
+            RuntimeError: If embeddings haven't been loaded yet
+        """
+        if self._payload is None or self._index_to_pos is None:
+            raise RuntimeError(
+                "Embeddings not loaded. Call load_or_compute_features() first."
+            )
+        
+        # Map dataset indices to payload positions
+        positions = torch.as_tensor(
+            [self._index_to_pos[int(idx)] for idx in indices],
+            dtype=torch.long
+        )
+        
+        # Extract data at those positions
+        return {
+            "features": self._payload["features"][positions],
+            "noisy_labels": self._payload["noisy_labels"][positions],
+            "clean_labels": self._payload["clean_labels"][positions],
+            "is_noisy": self._payload["is_noisy"][positions],
+            "original_indices": self._payload["original_indices"][positions],
+        }
+    
+    def get_train_pack(self) -> Dict[str, torch.Tensor]:
+        """Extract training data pack."""
+        return self._gather(self.split_spec.train_indices)
+    
+    def get_clean_eval_pack(self) -> Dict[str, torch.Tensor]:
+        """Extract clean evaluation data pack."""
+        return self._gather(self.split_spec.clean_eval_indices)
+    
+    def get_aleatoric_eval_pack(self) -> Dict[str, torch.Tensor]:
+        """Extract aleatoric evaluation data pack."""
+        return self._gather(self.split_spec.aleatoric_eval_indices)
+    
+    def get_epistemic_eval_pack(self) -> Dict[str, torch.Tensor]:
+        """Extract epistemic evaluation data pack."""
+        return self._gather(self.split_spec.epistemic_eval_indices)
+
 
 # Made with Bob
