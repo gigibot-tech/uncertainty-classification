@@ -2,8 +2,8 @@
 Model architectures for uncertainty classification experiments.
 
 Contains:
-- FeatureDataset: Feature-level dataset for DualXDA compatibility
-- FeatureDropoutMLP: Small MLP classifier with MC Dropout support
+- EmbeddingDataset: Embedding-level dataset for DualXDA compatibility
+- EmbeddingDropoutMLP: Small MLP classifier with MC Dropout support
 """
 
 import torch
@@ -11,16 +11,16 @@ import torch.nn as nn
 from torch.utils.data import Dataset
 
 
-class FeatureDataset(Dataset):
+class EmbeddingDataset(Dataset):
     """
-    Feature-level dataset compatible with DualXDA.
+    Embedding-level dataset compatible with DualXDA.
     
-    Stores pre-extracted features along with labels and metadata.
+    Stores pre-extracted DINOv2 embeddings (768-dim vectors) along with labels and metadata.
     The `targets` attribute contains the labels used during training
     (which may be noisy labels in CIFAR-10N experiments).
     
     Args:
-        features: Pre-extracted feature vectors [N, feature_dim]
+        features: Pre-extracted DINOv2 embeddings [N, 768]
         labels: Training labels (may be noisy) [N]
         clean_labels: Ground truth clean labels [N]
         is_noisy: Boolean mask indicating noisy samples [N]
@@ -45,13 +45,13 @@ class FeatureDataset(Dataset):
         return int(self.features.shape[0])
 
     def __getitem__(self, index: int):
-        """Return (features, label) tuple for training."""
+        """Return (embedding, label) tuple for training."""
         return self.features[index], self.targets[index]
 
 
-class FeatureDropoutMLP(nn.Module):
+class EmbeddingDropoutMLP(nn.Module):
     """
-    Small feature-space classifier with MC Dropout support.
+    Small embedding-space classifier with MC Dropout support.
     
     Architecture:
         Dropout -> Linear -> ReLU -> Dropout -> Linear
@@ -59,7 +59,7 @@ class FeatureDropoutMLP(nn.Module):
     The dropout layers enable Monte Carlo Dropout for uncertainty estimation.
     
     Args:
-        input_dim: Dimension of input features
+        input_dim: Dimension of input embeddings (768 for DINOv2)
         num_classes: Number of output classes
         hidden_dim: Hidden layer dimension
         dropout: Dropout probability
@@ -84,7 +84,7 @@ class FeatureDropoutMLP(nn.Module):
         Forward pass through the network.
         
         Args:
-            x: Input features [batch_size, input_dim]
+            x: Input embeddings [batch_size, 768]
             
         Returns:
             logits: Class logits [batch_size, num_classes]
@@ -107,7 +107,7 @@ class FeatureDropoutMLP(nn.Module):
         Perform Monte Carlo Dropout forward passes.
         
         Args:
-            x: Input features [batch_size, input_dim]
+            x: Input embeddings [batch_size, 768]
             n_passes: Number of stochastic forward passes
             
         Returns:
@@ -120,5 +120,10 @@ class FeatureDropoutMLP(nn.Module):
             logits = self.forward(x)
             preds.append(torch.softmax(logits, dim=1))
         return torch.stack(preds, dim=0)
+
+
+# Backwards-compatible names used by older notebooks and v2 runners.
+FeatureDataset = EmbeddingDataset
+FeatureDropoutMLP = EmbeddingDropoutMLP
 
 # Made with Bob

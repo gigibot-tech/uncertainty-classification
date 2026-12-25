@@ -62,6 +62,7 @@ from .evaluation import (
     standardize,
     train_signal_classifier,
     split_group_balanced_targets,
+    evaluate_three_way_classification,
     build_results_markdown,
     save_per_sample_csv,
 )
@@ -96,6 +97,7 @@ __all__ = [
     "standardize",
     "train_signal_classifier",
     "split_group_balanced_targets",
+    "evaluate_three_way_classification",
     "build_results_markdown",
     "save_per_sample_csv",
 ]

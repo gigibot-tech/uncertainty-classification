@@ -151,21 +151,25 @@ def compute_attribution_structure_signals(
         for row in range(int(attr.shape[0])):
             row_attr = attr[row].detach().cpu()
             predicted_class = int(targets[row].item())
-            pos_idx = torch.nonzero(row_attr > 0, as_tuple=False).view(-1)
+            abs_attr = row_attr.abs()
+            nonzero_idx = torch.nonzero(abs_attr > 0, as_tuple=False).view(-1)
             
-            if pos_idx.numel() == 0:
-                # No positive attributions - use default values
+            if nonzero_idx.numel() == 0:
+                # No non-zero attributions - use default values
                 batch_disagreement.append(0.0)
                 batch_noisy_ratio.append(0.0)
                 batch_attribution_concentration.append(0.0)
                 batch_cross_class_support.append(0.0)
                 continue
 
-            pos_vals = row_attr[pos_idx]
-            k = min(top_k, int(pos_idx.numel()))
-            _, top_sub = torch.topk(pos_vals, k)
-            top_idx = pos_idx[top_sub]
-            top_vals = pos_vals[top_sub]
+            # Use strongest absolute influences for semantic diagnostics. Using
+            # only positive target-class support collapses label entropy to zero
+            # in many runs and hides the actual support/conflict structure.
+            influence_vals = abs_attr[nonzero_idx]
+            k = min(top_k, int(nonzero_idx.numel()))
+            _, top_sub = torch.topk(influence_vals, k)
+            top_idx = nonzero_idx[top_sub]
+            top_vals = influence_vals[top_sub]
 
             supporter_labels = train_labels[top_idx]
             supporter_noisy = train_is_noisy[top_idx].float()

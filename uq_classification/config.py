@@ -52,6 +52,7 @@ class EvaluationConfig:
 @dataclass
 class PathConfig:
     """File paths."""
+    cifar10n_root: Path = Path("./data/cifar10n")
     results_base_dir: Path = Path("./results")
     feature_cache_dir: Path = Path("./cache/fast_uncertainty_classification/features")
 
@@ -125,6 +126,7 @@ class ExperimentConfig:
         # Parse paths config
         paths_dict = config_dict.get("paths", {})
         paths_config = PathConfig(
+            cifar10n_root=Path(paths_dict.get("cifar10n_root", "./data/cifar10n")),
             results_base_dir=Path(paths_dict.get("results_base_dir", "./results")),
             feature_cache_dir=Path(paths_dict.get("feature_cache_dir", "./cache/fast_uncertainty_classification/features")),
         )

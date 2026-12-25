@@ -113,6 +113,11 @@ def report_progress(progress: float, stage: str, message: str) -> None:
         pass  # Not running in walaris-cen
 
 
+def _report_progress(progress: float, stage: str, message: str) -> None:
+    """Backward-compatible wrapper for older runner code paths."""
+    report_progress(progress, stage, message)
+
+
 def main() -> None:
     """
     Main experiment workflow for fast uncertainty classification.
@@ -508,15 +513,17 @@ Examples:
         # Logit-based signals (via Representer Theorem: mass ≈ |logit|)
         "inverse_mass": 1.0 / (attribution_signals["mass"] + 1e-8),  # BEST epistemic (0.94 AUROC)
         "inverse_logit_magnitude": 1.0 / (logit_magnitude + 1e-8),  # Baseline comparison
+
+        # Diagnostic / thesis audit signals. Some may be weak predictors on a
+        # given run, but keeping them in the result contract prevents notebooks
+        # and progressive dashboards from silently producing empty subplots.
+        "label_disagreement": attribution_signals["label_disagreement"],
+        "noisy_support_ratio": attribution_signals["noisy_support_ratio"],
+        "attribution_concentration": attribution_signals["attribution_concentration"],
+        "cross_class_support": attribution_signals["cross_class_support"],
+        "inverse_max_logit": 1.0 / (torch.abs(max_logit) + 1e-8),
+        "compound_uncertainty": compound_uncertainty,
     }
-    
-    # REMOVED SIGNALS (poor performers):
-    # - attribution_concentration: Random performance (0.54 alea, 0.31 epis)
-    # - label_disagreement: Random performance (0.50, 0.50)
-    # - compound_uncertainty: Random performance (0.50, 0.50)
-    # - noisy_support_ratio: Misclassified, redundant with inverse_mass
-    # - inverse_max_logit: Redundant with inverse_mass
-    # - cross_class_support: Poor performer
 
     # Compute one-vs-rest AUROC
     aleatoric_positive = eval_group_labels == GROUP_ALEATORIC

@@ -185,6 +185,108 @@ def split_group_balanced_targets(
     return torch.as_tensor(train_idx, dtype=torch.long), torch.as_tensor(test_idx, dtype=torch.long)
 
 
+def evaluate_three_way_classification(
+    signal_table: Dict[str, torch.Tensor],
+    eval_group_labels: torch.Tensor,
+    device: torch.device,
+    seed: int,
+    train_fraction: float = 0.5,
+) -> List[Tuple[str, float]]:
+    """
+    Evaluate three-way classification (clean/aleatoric/epistemic) using different signal combinations.
+    
+    Trains simple linear classifiers on different signal subsets and evaluates
+    their ability to distinguish between uncertainty types.
+    
+    Args:
+        signal_table: Dictionary of uncertainty signals
+        eval_group_labels: Ground truth group labels [N]
+        device: Device to train on
+        seed: Random seed for train/test split
+        train_fraction: Fraction of data for training
+        
+    Returns:
+        List of (signal_set_name, macro_f1_score) tuples
+    """
+    # Build signal matrices for different combinations
+    signal_matrix_predictive = torch.stack(
+        [
+            signal_table["msp_uncertainty"],
+            signal_table["predictive_entropy"],
+            signal_table["mutual_info"],
+        ],
+        dim=1,
+    )
+    
+    # Build attribution signal matrix from the full diagnostic contract when
+    # available. The fixed order keeps thesis/debug runs comparable over time.
+    attribution_signal_names = [
+        "inverse_mass",
+        "inverse_coherence",
+        "dominance",
+        "label_disagreement",
+        "noisy_support_ratio",
+        "attribution_concentration",
+        "cross_class_support",
+        "inverse_logit_magnitude",
+        "inverse_max_logit",
+    ]
+    attribution_signals = [
+        signal_table[name]
+        for name in attribution_signal_names
+        if name in signal_table
+    ]
+    
+    # Stack if we have any attribution signals
+    if attribution_signals:
+        signal_matrix_attribution = torch.stack(attribution_signals, dim=1)
+    else:
+        # Fallback: use zeros if no attribution signals
+        signal_matrix_attribution = torch.zeros((len(eval_group_labels), 1))
+    
+    signal_matrix_combined = torch.cat([signal_matrix_predictive, signal_matrix_attribution], dim=1)
+    
+    # Optional: Add compound signal if available
+    if "compound_uncertainty" in signal_table:
+        signal_matrix_enhanced = torch.cat(
+            [signal_matrix_combined, signal_table["compound_uncertainty"].unsqueeze(1)],
+            dim=1,
+        )
+        signal_sets = [
+            ("predictive_only", signal_matrix_predictive),
+            ("attribution_only", signal_matrix_attribution),
+            ("combined", signal_matrix_combined),
+            ("enhanced_with_hybrid", signal_matrix_enhanced),
+        ]
+    else:
+        signal_sets = [
+            ("predictive_only", signal_matrix_predictive),
+            ("attribution_only", signal_matrix_attribution),
+            ("combined", signal_matrix_combined),
+        ]
+    
+    # Split data into train/test with balanced classes
+    clf_train_idx, clf_test_idx = split_group_balanced_targets(
+        eval_group_labels,
+        seed=seed + 1,
+        train_fraction=train_fraction
+    )
+    
+    # Train and evaluate classifiers
+    results = []
+    for name, signal_matrix in signal_sets:
+        preds = train_signal_classifier(
+            signal_matrix[clf_train_idx],
+            eval_group_labels[clf_train_idx],
+            signal_matrix[clf_test_idx],
+            device=device,
+        )
+        score = macro_f1(eval_group_labels[clf_test_idx], preds, num_classes=3)
+        results.append((name, score))
+    
+    return results
+
+
 def build_results_markdown(
     *,
     args: argparse.Namespace,

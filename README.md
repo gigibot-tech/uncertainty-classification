@@ -8,6 +8,37 @@ Attribution-based uncertainty quantification using the Representer Theorem: **ma
 python run_fast_uncertainty_classification.py --config configs/fast_uq_classification.yaml
 ```
 
+## 🔑 Key Terminology
+
+**⚠️ IMPORTANT: "Features" vs "Embeddings" vs "Labels"**
+
+| Term | What It Is | Shape | Example |
+|------|-----------|-------|---------|
+| **Image** | CIFAR-10 RGB pixels | `[32, 32, 3]` | Raw photo data |
+| **Embedding** | DINOv2 representation | `[768]` | Pre-extracted vector |
+| **Label** | CIFAR-10 class | `[]` (scalar) | 0-9 (cat, dog, etc.) |
+| **Noisy Label** | CIFAR-10N corrupted label | `[]` (scalar) | Human annotation error |
+| **Clean Label** | CIFAR-10 ground truth | `[]` (scalar) | Correct class |
+
+**Our Pipeline:**
+```
+CIFAR-10 Image (32×32×3 pixels)
+    ↓ [DINOv2 frozen encoder]
+DINOv2 Embedding (768-dim vector)  ← We work here!
+    ↓ [Small MLP classifier]
+Class Prediction (0-9)
+```
+
+**Why embeddings?**
+- ✅ **Fast:** Train only small MLP, not full CNN
+- ✅ **Cached:** Extract once, reuse forever
+- ✅ **Quality:** DINOv2 pre-trained on billions of images
+
+**Class Naming:**
+- `EmbeddingDataset` - Wraps DINOv2 embeddings (NOT raw images!)
+- `EmbeddingDropoutMLP` - Trains on embeddings (NOT images!)
+- `EmbeddingOrganizer` - Manages embedding extraction & caching
+
 ## Core Concept
 
 **Three Types of Uncertainty:**
@@ -59,7 +90,11 @@ YAML   CIFAR10N  DINOv2   MLP+MC   SVM+Attr  AUROC+F1   CSV
              │    └─> Creates splits: train/eval/test
              │
              ├──> models.py
-             │    └─> FeatureDropoutMLP (MC-Dropout for predictive uncertainty)
+             │    ├─> EmbeddingDataset (wraps DINOv2 embeddings)
+             │    └─> EmbeddingDropoutMLP (MC-Dropout for predictive uncertainty)
+             │
+             ├──> data_loader.py
+             │    └─> EmbeddingOrganizer (manages embedding extraction & caching)
              │
              ├──> attribution_signals.py ⭐
              │    ├─> DualXDATracer (from src/)
@@ -81,14 +116,37 @@ uq_classification/v2/
 
 **Data Attributes:**
 
-| Attribute | Source | Purpose |
-|-----------|--------|---------|
-| `images` | CIFAR10N | Raw 32x32 RGB images |
-| `clean_labels` | CIFAR10N | Ground truth labels (0-9) |
-| `noisy_labels` | CIFAR10N | Corrupted labels for aleatoric samples |
-| `features` | DINOv2 | 768-dim embeddings (cached) |
-| `is_clean` | Derived | True if clean_label == noisy_label |
-| `uncertainty_type` | Derived | "clean" / "aleatoric" / "epistemic" |
+| Attribute | Source | Purpose | Shape |
+|-----------|--------|---------|-------|
+| `images` | CIFAR10N | Raw 32×32 RGB images | `[32, 32, 3]` |
+| `clean_labels` | CIFAR10N | Ground truth labels (0-9) | `[]` |
+| `noisy_labels` | CIFAR10N | Corrupted labels for aleatoric samples | `[]` |
+| `embeddings` | DINOv2 | 768-dim feature vectors (cached) | `[768]` |
+| `is_noisy` | Derived | True if noisy_label ≠ clean_label | `[]` |
+| `uncertainty_type` | Derived | "clean" / "aleatoric" / "epistemic" | `[]` |
+
+**New OO Classes (Clean Architecture):**
+
+| Class | Purpose | Replaces |
+|-------|---------|----------|
+| `EmbeddingOrganizer` | Manages embedding extraction & caching | 40+ lines of procedural code |
+| `EmbeddingDataset` | Wraps embeddings for training | Manual tensor management |
+| `EmbeddingDropoutMLP` | Classifier with MC Dropout | Ad-hoc model definitions |
+
+**Usage Example:**
+```python
+# Old way (confusing):
+union_indices = np.concatenate([train, eval1, eval2, eval3])
+payload = load_features(...)
+index_to_pos = {idx: pos for pos, idx in enumerate(...)}
+def gather(indices): ...  # Closure with hidden state
+
+# New way (clean OO):
+organizer = EmbeddingOrganizer(dataset, split_spec, cache_dir, ...)
+organizer.load_or_compute_embeddings()
+train_pack = organizer.get_train_pack()
+eval_pack = organizer.get_clean_eval_pack()
+```
 
 ## Attribution Signals Logic
 
